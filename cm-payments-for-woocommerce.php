@@ -3,7 +3,7 @@
  * Plugin Name:       CM Payments for WooCommerce
  * Plugin URI:        https://www.cm.com/payments/
  * Description:       Adds a CM payment gateway for WooCommerce checkouts (Classic & Blocks).
- * Version:           1.0.0
+ * Version:           1.0.1
  * Author:            CM.com
  * License:           GPL v2 or later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
@@ -18,7 +18,7 @@
 defined( 'ABSPATH' ) || exit; // Exit if accessed directly
 
 // Define plugin constants
-define( 'CMPAY_GATEWAY_VERSION', '1.0.0' );
+define( 'CMPAY_GATEWAY_VERSION', '1.0.1' );
 define( 'CMPAY_GATEWAY_PLUGIN_ID', 'cmpay_gateway' );
 define( 'CMPAY_GATEWAY_MAIN_FILE', __FILE__ );
 define( 'CMPAY_GATEWAY_PATH', plugin_dir_path( CMPAY_GATEWAY_MAIN_FILE ) );

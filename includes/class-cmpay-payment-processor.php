@@ -76,17 +76,24 @@ class CMPay_Payment_Processor {
         $explicit_language = $gateway ? $gateway->get_option('payment_language', '') : '';
         $language = ($explicit_language === 'nl') ? 'nl' : 'en';
         
+        // Generate description and ensure it's max 35 characters (CM Payments API limit)
+        $description = sprintf(
+            /* translators: %1$s: order number, %2$s: site name */
+            __( 'Order #%1$s at %2$s', 'cm-payments-for-woocommerce' ),
+            $order->get_order_number(),
+            get_bloginfo( 'name' )
+        );
+
+        // Truncate to 35 characters if needed
+        if ( strlen( $description ) > 35) {
+            $description = substr( $description, 0, 35 );
+        }
+
         return array(
             'reference' => (string) $order->get_id(),
             'amount' => (int) ( $order->get_total() * 100 ),
             'merchantOrderReference' => (string) $order->get_order_number(),
-            // translators: %1$s: order number, %2$s: site name
-            'description' => sprintf( 
-                /* translators: %1$s: order number, %2$s: site name */
-                __( 'Order #%1$s at %2$s', 'cm-payments-for-woocommerce' ), 
-                $order->get_order_number(), 
-                get_bloginfo( 'name' ) 
-            ),
+            'description' => $description,
             'expiresAt' => gmdate( 'Y-m-d\TH:i:s\Z', strtotime( '+1 day' ) ),
             'language' => $language,
             'webhooks' => $this->prepare_webhooks( $order, $webhook_urls ),
