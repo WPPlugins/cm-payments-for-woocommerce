@@ -10,14 +10,17 @@ class CMPay_Webhook_Handler {
     
     /**
      * Process webhook data
+     *
+     * The webhook is unauthenticated (anyone can POST to it), so NOTHING in the
+     * request decides what is verified or completed. The request only tells us
+     * which order to re-check; the payment that is looked up at the CM API is the
+     * one stored server-side on that order at payment creation, and the order is
+     * only ever marked paid by CMPay_Verify_Payment after the API confirms it.
      * 
      * @param string $type Webhook type
      */
     public function process_webhook( $type ) {
         $logger = wc_get_logger();
-
-        // Webhooks are called by external payment providers, so nonce verification is not applicable here.
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
         // Get the raw POST data
         $payload = file_get_contents('php://input');
@@ -26,52 +29,51 @@ class CMPay_Webhook_Handler {
         $data = json_decode( $payload, true );
 
         // Check if JSON decode failed
-        if ( json_last_error() !== JSON_ERROR_NONE ) {
+        if ( json_last_error() !== JSON_ERROR_NONE || ! is_array( $data ) ) {
             $logger->error( 'JSON decode error: ' . json_last_error_msg(), array('source' => 'cm-payments-for-woocommerce') );
             status_header( 400 );
             exit( 'Invalid JSON payload' );
         }
 
-        // Get order ID from query parameter or payload
-        // Webhooks are called by external payment providers, so nonce verification is not applicable here.
+        // The order ID comes from the URL we registered with CM when the payment was created.
+        // It is NOT taken from the payload. Webhooks are called by external payment providers,
+        // so nonce verification is not applicable here.
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        $order_id = isset( $_GET['order_id'] ) ? intval( sanitize_text_field( wp_unslash( $_GET['order_id'] ) ) ) : null;
+        $order_id = isset( $_GET['order_id'] ) ? absint( wp_unslash( $_GET['order_id'] ) ) : 0;
 
-        // If not in query parameter, try to get from reference in payload
-        if ( ! $order_id && isset( $data['reference'] ) ) {
-            $order_id = $data['reference'];
-        }
-        
         if ( ! $order_id ) {
-            $logger->error( 'Order ID not found in webhook data', array('source' => 'cm-payments-for-woocommerce') );
+            $logger->error( 'Order ID not found in webhook URL', array('source' => 'cm-payments-for-woocommerce') );
             status_header( 400 );
             exit( 'Order ID not found' );
         }
-        
+
         $order = wc_get_order( $order_id );
-        
-        if ( ! $order ) {
-            $logger->error( 'Order not found: ' . $order_id, array('source' => 'cm-payments-for-woocommerce') );
+
+        if ( ! $order || 'cmpay_gateway' !== $order->get_payment_method() ) {
+            $logger->error( 'Order not found or not a CM Payments order: ' . $order_id, array('source' => 'cm-payments-for-woocommerce') );
             status_header( 404 );
             exit( 'Order not found' );
         }
-        
-        // Verify transaction status via API
-        if ( isset( $data['reference'] ) ) {
-            $transaction_status = $this->get_transaction_status( $data['reference'] );
 
-            if ( $transaction_status ) {
-                $this->update_order_status( $order, $transaction_status, $data, $type );
-            } else {
-                $logger->error( 'Failed to verify transaction status for order ' . $order_id, array('source' => 'cm-payments-for-woocommerce') );
-                status_header( 500 );
-                exit( 'Failed to verify transaction status' );
-            }
-        } else {
-            $logger->error( 'Missing transaction reference in webhook data for order ' . $order_id, array('source' => 'cm-payments-for-woocommerce') );
-            status_header( 400 );
-            exit( 'Missing transaction reference' );
+        // Trusted payment ID: recorded server-side from the CM API response when the payment was created.
+        $payment_id = (string) $order->get_transaction_id();
+
+        if ( '' === $payment_id ) {
+            $logger->error( 'No stored transaction ID for order ' . $order_id . '; cannot verify webhook', array('source' => 'cm-payments-for-woocommerce') );
+            status_header( 409 );
+            exit( 'No transaction recorded for order' );
         }
+
+        // Pull the real status from the CM API for the stored payment.
+        $transaction_status = $this->get_transaction_status( $payment_id );
+
+        if ( ! $transaction_status ) {
+            $logger->error( 'Failed to verify transaction status for order ' . $order_id, array('source' => 'cm-payments-for-woocommerce') );
+            status_header( 500 );
+            exit( 'Failed to verify transaction status' );
+        }
+
+        $this->update_order_status( $order, $transaction_status, $data, $type );
 
         // Acknowledge the webhook
         status_header( 200 );
@@ -81,7 +83,7 @@ class CMPay_Webhook_Handler {
     /**
      * Fetch the latest transaction status from the payment provider's API
      * 
-     * @param string $reference Transaction reference
+     * @param string $reference Payment ID as stored on the order (never request-supplied)
      * @return string|null Transaction status or null if the API call fails
      */
     private function get_transaction_status( $reference ) {
@@ -103,7 +105,7 @@ class CMPay_Webhook_Handler {
             return null;
         }
         
-        $api_url = $endpoints['api_endpoint'] . '/' . $reference;
+        $api_url = $endpoints['api_endpoint'] . '/' . rawurlencode( $reference );
 
         $response = wp_remote_get( $api_url, array(
             'headers' => array(
@@ -125,72 +127,70 @@ class CMPay_Webhook_Handler {
         }
 
         return $data['status'];
-    }    /**
+    }
+
+    /**
      * Update order status based on payment status
+     *
+     * An order is only marked as paid through CMPay_Verify_Payment::verify_payment(), which
+     * checks the stored payment ID, reference, amount and status against the CM API. If that
+     * verification fails the order is NOT completed.
      * 
      * @param WC_Order $order Order object
-     * @param string $status Payment status
-     * @param array $data Webhook data
+     * @param string $status Payment status (as reported by the CM API for the stored payment)
+     * @param array $data Webhook data (informational only, never trusted)
      * @param string $type Webhook type
      */
     public function update_order_status( $order, $status, $data, $type ) {
         $logger = wc_get_logger();
+        $status = strtoupper( (string) $status );
         $logger->info( 'Processing payment status: ' . $status . ' for order ' . $order->get_id(), array('source' => 'cm-payments-for-woocommerce') );
-        
+
         switch ( $status ) {
             case 'PAID':
             case 'SUCCESS':
             case 'COMPLETED':
-                // Get the payment gateway instance
+                // Never touch an order that is already paid or finalised.
+                if ( ! $order->has_status( array( 'pending', 'on-hold', 'failed', 'cancelled' ) ) ) {
+                    $logger->info( 'Ignoring success status for order ' . $order->get_id() . ' in status ' . $order->get_status(), array('source' => 'cm-payments-for-woocommerce') );
+                    break;
+                }
+
                 $payment_gateways = WC()->payment_gateways()->payment_gateways();
                 $gateway = isset( $payment_gateways['cmpay_gateway'] ) ? $payment_gateways['cmpay_gateway'] : null;
-                
-                // If we have a payment ID, verify the payment
-                if ( isset( $data['id'] ) && $gateway && method_exists( $gateway, 'verify_payment' ) ) {
-                    $payment_id = $data['id'];
-                    
-                    $logger->info( 'Verifying payment ' . $payment_id . ' for order ' . $order->get_id(), array('source' => 'cm-payments-for-woocommerce') );
-                    
-                    // The verify_payment method will update the order status if successful
-                    $verified = $gateway->verify_payment( $payment_id, $order );
-                    
-                    if ( $verified ) {
-                        $logger->info( 'Payment ' . $payment_id . ' verified successfully', array('source' => 'cm-payments-for-woocommerce') );
-                        /* translators: %s: payment type */
-                        $order->add_order_note( sprintf( __( 'Payment verified via %s webhook.', 'cm-payments-for-woocommerce' ), $type ) );
-                        // update order status to processing
-                        $order->payment_complete(); // This sets the order to processing status
-                        $order->save(); // Save the order to persist changes
-                    } else {
-                        $logger->warning( 'Payment ' . $payment_id . ' verification failed', array('source' => 'cm-payments-for-woocommerce') );
-                        /* translators: %s: payment type */
-                        $order->add_order_note( sprintf( __( 'Payment reported as successful but verification failed via %s webhook.', 'cm-payments-for-woocommerce' ), $type ) );
-                        
-                        // Fallback to standard processing
-                        $transaction_id = isset( $data['id'] ) ? $data['id'] : '';
-                        $order->payment_complete( $transaction_id );
+                $payment_id = $order->get_transaction_id();
+
+                // verify_payment() is the only place that completes the order.
+                if ( $gateway && method_exists( $gateway, 'verify_payment' ) && $gateway->verify_payment( $payment_id, $order ) ) {
+                    $logger->info( 'Payment ' . $payment_id . ' verified successfully', array( 'source' => 'cm-payments-for-woocommerce' ) );
+                    /* translators: %s: payment type */
+                    $order->add_order_note( sprintf( __( 'Payment verified via %s webhook.', 'cm-payments-for-woocommerce' ), $type ) );
+                } else {
+                    $logger->warning( 'Payment ' . $payment_id . ' verification failed; order not completed', array( 'source' => 'cm-payments-for-woocommerce' ) );
+                    /* translators: %s: payment type */
+                    $order->add_order_note( sprintf( __( 'Payment reported as successful but verification failed via %s webhook. The order was NOT marked as paid.', 'cm-payments-for-woocommerce' ), $type ) );
+                    if ( $order->has_status( 'pending' ) ) {
                         $order->update_status( 'on-hold', __( 'Payment reported as successful but verification failed.', 'cm-payments-for-woocommerce' ) );
                     }
-                } else {
-                    // Fallback to standard processing if verification isn't possible
-                    $transaction_id = isset( $data['id'] ) ? $data['id'] : '';
-                    $order->payment_complete( $transaction_id );
-                    /* translators: %s: payment type */
-                    $order->add_order_note( sprintf( __( 'Payment completed via %s webhook.', 'cm-payments-for-woocommerce' ), $type ) );
-                    $order->save(); // Save the order to persist changes                    
                 }
                 break;
-                
+
             case 'FAILED':
-                $order->update_status( 'failed', __( 'Payment failed.', 'cm-payments-for-woocommerce' ) );
-                break;
-                
             case 'CANCELLED':
-                $order->update_status( 'cancelled', __( 'Payment cancelled.', 'cm-payments-for-woocommerce' ) );
-                break;
-                
             case 'EXPIRED':
-                $order->update_status( 'cancelled', __( 'Payment expired.', 'cm-payments-for-woocommerce' ) );
+                // Only orders still awaiting payment may be failed/cancelled.
+                if ( ! $order->has_status( array( 'pending', 'on-hold' ) ) ) {
+                    $logger->info( 'Ignoring ' . $status . ' status for order ' . $order->get_id() . ' in status ' . $order->get_status(), array('source' => 'cm-payments-for-woocommerce') );
+                    break;
+                }
+
+                if ( 'FAILED' === $status ) {
+                    $order->update_status( 'failed', __( 'Payment failed.', 'cm-payments-for-woocommerce' ) );
+                } elseif ( 'CANCELLED' === $status ) {
+                    $order->update_status( 'cancelled', __( 'Payment cancelled.', 'cm-payments-for-woocommerce' ) );
+                } else {
+                    $order->update_status( 'cancelled', __( 'Payment expired.', 'cm-payments-for-woocommerce' ) );
+                }
                 break;
                 
             case 'OPEN':

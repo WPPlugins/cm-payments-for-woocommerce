@@ -37,7 +37,7 @@ class CMPay_Return_Handler {
 
         $order = wc_get_order( $reference );
 
-        if ( ! $order ) {
+        if ( ! $order || 'cmpay_gateway' !== $order->get_payment_method() ) {
             wc_add_notice( __( 'Order not found.', 'cm-payments-for-woocommerce' ), 'error' );
             wp_safe_redirect( wc_get_checkout_url() );
             exit;
@@ -62,25 +62,83 @@ class CMPay_Return_Handler {
                 break;
                 
             case 'cancelled':
-                $this->handle_cancelled_return( $order );
-                break;
-                
             case 'expired':
-                $this->handle_expired_return( $order );
-                break;
-                
             case 'failed':
-                $this->handle_failed_return( $order );
+                // These outcomes change the order, so they are only honoured for the customer who
+                // placed it (order key) and only while the order is still awaiting payment.
+                if ( ! $this->is_authorized_unpaid_return( $order ) ) {
+                    $this->redirect_to_order_page( $order );
+                    exit;
+                }
+                $method = 'handle_' . $status . '_return';
+                $this->$method( $order );
                 break;
                 
             default:
                 // Unknown status, redirect to order received page
-                wp_safe_redirect( $order->get_checkout_order_received_url() );
+                $this->redirect_to_order_page( $order );
                 exit;
                 break;
         }
     }
       /**
+     * Check that a cancel/expire/fail return comes from the order's customer and the order is unpaid
+     *
+     * @param WC_Order $order Order object
+     * @return bool
+     */
+    private function is_authorized_unpaid_return( $order ) {
+        if ( ! $this->caller_owns_order( $order ) ) {
+            wc_get_logger()->warning( 'Return rejected: missing or invalid order key for order ' . $order->get_id(), array( 'source' => 'cm-payments-for-woocommerce' ) );
+            return false;
+        }
+
+        if ( ! $order->has_status( array( 'pending', 'on-hold' ) ) ) {
+            wc_get_logger()->info( 'Return ignored: order ' . $order->get_id() . ' is in status ' . $order->get_status(), array( 'source' => 'cm-payments-for-woocommerce' ) );
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether the caller proved they own the order: a valid order key, or the logged-in customer
+     *
+     * @param WC_Order $order Order object
+     * @return bool
+     */
+    private function caller_owns_order( $order ) {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $key = isset( $_GET['key'] ) ? sanitize_text_field( wp_unslash( $_GET['key'] ) ) : '';
+
+        if ( '' !== $key && $order->key_is_valid( $key ) ) {
+            return true;
+        }
+
+        $user_id = get_current_user_id();
+
+        return $user_id > 0 && (int) $order->get_customer_id() === $user_id;
+    }
+
+    /**
+     * Redirect to the order-received page, but only for the order's owner
+     *
+     * get_checkout_order_received_url() embeds the order key, which is the bearer secret for the
+     * thank-you page. Redirecting anyone who merely knows an (sequential) order ID would hand that
+     * key to an attacker, so everyone else is sent to the checkout instead.
+     *
+     * @param WC_Order $order Order object
+     */
+    private function redirect_to_order_page( $order ) {
+        if ( $this->caller_owns_order( $order ) ) {
+            wp_safe_redirect( $order->get_checkout_order_received_url() );
+        } else {
+            wp_safe_redirect( wc_get_checkout_url() );
+        }
+        exit;
+    }
+
+    /**
      * Handle successful return
      * 
      * @param WC_Order $order Order object
@@ -92,7 +150,7 @@ class CMPay_Return_Handler {
         // Check if the order is already completed
         if ( $order->has_status( 'completed' ) ) {
             $logger->info( 'Order ' . $order->get_id() . ' already completed', array( 'source' => 'cm-payments-for-woocommerce' ) );
-            wp_safe_redirect( $order->get_checkout_order_received_url() );
+            $this->redirect_to_order_page( $order );
             exit;
         }
           // Get the payment gateway instance to access the verify payment method
@@ -108,50 +166,26 @@ class CMPay_Return_Handler {
             
             if ( $verification_result ) {
                 $logger->info( 'GET Payment verification successful for order ' . $order->get_id(), array( 'source' => 'cm-payments-for-woocommerce' ) );
-                // The verification process would have already updated the order status to completed
+                // verify_payment() has already marked the order as paid.
             } else {
-                $logger->info( 'Payment verification failed for order ' . $order->get_id() . ', trying with webhooks', array( 'source' => 'cm-payments-for-woocommerce' ) );
-                // Fallback to webhook verification if direct verification fails
-                if ( $order->has_status( 'on-hold' ) || $order->has_status( 'pending' ) ) {
-                    $logger->info( 'Attempting webhook verification for order ' . $order->get_id(), array( 'source' => 'cm-payments-for-woocommerce' ) );
-                    
-                    // Check if webhook handler exists
-                    if (class_exists('CMPay_Webhook_Handler')) {
-                        $webhook_handler = new CMPay_Webhook_Handler();
-                        
-                        // Get the transaction ID if available
-                        $transaction_id = $order->get_transaction_id();
-                        if (!empty($transaction_id)) {
-                            // Simulate webhook data for verification
-                            $webhook_data = array(
-                                'id' => $transaction_id,
-                                'reference' => $order->get_id(),
-                                'status' => 'SUCCESS' // Assume success for now, the webhook handler will verify
-                            );
-                            
-                            // Use the webhook handler to update the order status
-                            $webhook_handler->update_order_status($order, 'SUCCESS', $webhook_data, 'return_handler');
-                            $logger->info( 'Webhook verification processed for order ' . $order->get_id(), array( 'source' => 'cm-payments-for-woocommerce' ) );
-                        } else {
-                            // No transaction ID available, fall back to base status
-                            $order->update_status( 'on-hold', __( 'Payment completed by customer, but verification failed. No transaction ID available.', 'cm-payments-for-woocommerce' ) );
-                        }
-                    } else {
-                        // If webhook handler class doesn't exist, fallback to simple status update
-                        $order->update_status( 'on-hold', __( 'Payment completed by customer, but verification failed.', 'cm-payments-for-woocommerce' ) );
-                    }
+                // The customer-supplied "status=success" is never trusted. Verification against the CM API
+                // failed or the payment is not final yet, so do NOT complete the order here; the webhook
+                // (or the admin "Verify CMPay Payment" action) will complete it once CM confirms payment.
+                $logger->info( 'Payment verification failed for order ' . $order->get_id() . '; awaiting webhook confirmation', array( 'source' => 'cm-payments-for-woocommerce' ) );
+                if ( $order->has_status( 'pending' ) ) {
+                    $order->update_status( 'on-hold', __( 'Customer returned from CM Payments; awaiting payment confirmation.', 'cm-payments-for-woocommerce' ) );
                 }
             }
         } else {
             // Fallback if the gateway or method is not available
             $logger->warning( 'Payment verification not available, falling back to basic status update', array( 'source' => 'cm-payments-for-woocommerce' ) );
             
-            if ( $order->has_status( 'on-hold' ) || $order->has_status( 'pending' ) ) {
-                $order->update_status( 'on-hold', __( 'Payment completed by customer.', 'cm-payments-for-woocommerce' ) );
+            if ( $order->has_status( 'pending' ) ) {
+                $order->update_status( 'on-hold', __( 'Customer returned from CM Payments; awaiting payment confirmation.', 'cm-payments-for-woocommerce' ) );
             }
         }
         
-        wp_safe_redirect( $order->get_checkout_order_received_url() );
+        $this->redirect_to_order_page( $order );
         exit;
     }
     

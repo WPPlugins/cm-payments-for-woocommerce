@@ -54,8 +54,22 @@ class CMPay_Verify_Payment {
         if ( empty( $payment_id ) ) {
             $this->logger->error( 'Payment verification failed: Empty payment ID', array( 'source' => 'cm-payments-for-woocommerce' ) );
             return false;
-        }        // Build the API endpoint for checking the specific payment - remove '/payments/' segment
-        $verification_endpoint = $this->api_endpoint . '/' . $payment_id;
+        }
+
+        // Only ever verify the payment that was created server-side for THIS order.
+        // The stored transaction ID is set from the CM API response at payment creation;
+        // a caller-supplied ID (e.g. from a webhook body) must never select another payment.
+        $stored_payment_id = (string) $order->get_transaction_id();
+        if ( '' === $stored_payment_id || ! hash_equals( $stored_payment_id, (string) $payment_id ) ) {
+            $this->logger->error(
+                'Payment verification failed: payment ID does not match the transaction recorded for order ' . $order->get_id(),
+                array( 'source' => 'cm-payments-for-woocommerce' )
+            );
+            return false;
+        }
+
+        // Build the API endpoint for checking the specific payment
+        $verification_endpoint = $this->api_endpoint . '/' . rawurlencode( $stored_payment_id );
 
         // Log the API endpoint being called
         $this->logger->info( 'API Route: ' . $verification_endpoint, array( 'source' => 'cm-payments-for-woocommerce' ) );
@@ -83,7 +97,18 @@ class CMPay_Verify_Payment {
         if ( $result['response_code'] === 200 ) {
             // Verify the payment data
             $payment_data = $result['data'];
-            
+
+            // Bind the API record to this order: the payment ID and merchant reference
+            // returned by CM (when present) must match what we created for this order.
+            if ( isset( $payment_data['id'] ) && (string) $payment_data['id'] !== $stored_payment_id ) {
+                $this->logger->error( 'Payment ID mismatch for order ' . $order->get_id(), array( 'source' => 'cm-payments-for-woocommerce' ) );
+                return false;
+            }
+            if ( isset( $payment_data['reference'] ) && (string) $payment_data['reference'] !== (string) $order->get_id() ) {
+                $this->logger->error( 'Payment reference mismatch for order ' . $order->get_id(), array( 'source' => 'cm-payments-for-woocommerce' ) );
+                return false;
+            }
+
             // Validate payment amount matches order amount
             if ( ! $this->validate_payment_amount( $payment_data, $order ) ) {
                 $this->logger->error( 
@@ -125,18 +150,16 @@ class CMPay_Verify_Payment {
         $payment_amount = (int) $payment_data['amount'];
         
         // Convert order amount to cents
-        $order_amount = (int) ( $order->get_total() * 100 );
-        
+        // round() avoids float truncation (e.g. 19.99 * 100 = 1998.99999...)
+        $order_amount = (int) round( $order->get_total() * 100 );
+
         // Log both amounts for debugging
         $this->logger->info( 'Payment amount validation: API amount = ' . $payment_amount . ', Order amount = ' . $order_amount, array( 'source' => 'cm-payments-for-woocommerce' ) );
-        
-        // Allow a small difference (1 cent) to account for rounding issues
-        $difference = abs($payment_amount - $order_amount);
-        if ($difference <= 1) {
-            return true;
-        }
-        
-        return $payment_amount === $order_amount;
+
+        // Orders created by earlier plugin versions sent the truncated amount; accept that too.
+        $legacy_amount = (int) ( $order->get_total() * 100 );
+
+        return $payment_amount === $order_amount || $payment_amount === $legacy_amount;
     }
     
     /**

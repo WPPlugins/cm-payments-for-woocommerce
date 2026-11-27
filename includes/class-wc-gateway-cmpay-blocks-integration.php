@@ -68,46 +68,10 @@ final class BlocksIntegration extends AbstractPaymentMethodType {
      * @return string[] Script handles.
      */
     public function get_payment_method_script_handles() {
-        $script_handle     = 'wc-' . $this->name . '-blocks-integration'; // Unique script handle
-
-        // Check if asset file exists (good practice if using @wordpress/scripts)
-        if ( file_exists( $script_asset_path ) ) {
-            $script_asset = require $script_asset_path;
-            // **Simplified Dependencies:** Rely more on Blocks infrastructure
-            $dependencies = $script_asset['dependencies'] ?? [ 'wc-blocks-registry', 'wp-element', 'wp-i18n' ];
-            $version      = $script_asset['version'] ?? CMPAY_GATEWAY_VERSION;
-        } else {
-            // Fallback if asset file doesn't exist
-            // **Simplified Dependencies:** Only list essentials needed for registration/basic React
-            $dependencies = [
-                'wc-blocks-registry', // Essential for registerPaymentMethod
-                'wp-element',         // Essential for React components (Label, Content)
-                'wp-i18n',            // For translations __()
-                'wp-html-entities',   // For decodeEntities
-                // Removed 'wp-blocks', 'wc-settings' as they are often implicitly loaded
-            ];
-            $version      = CMPAY_GATEWAY_VERSION;
-        }
-
-        // Register the script
-        wp_register_script(
-            $script_handle,
-            $script_url,
-            $dependencies,
-            $version,
-            true // Load in footer
-        );
-
-        // Add translations if needed
-        if ( function_exists( 'wp_set_script_translations' ) ) {
-            wp_set_script_translations(
-                $script_handle,
-                'cm-payments-for-woocommerce', // Text domain
-                CMPAY_GATEWAY_PATH . 'languages' // Path to .mo files
-            );
-        }
-
-        return [ $script_handle ]; // Return the handle
+        // The checkout script (assets/js/blocks-integration.js) is registered and enqueued by
+        // cmpay_gateway_enqueue_blocks_script() in the main plugin file, so there is nothing to
+        // register here.
+        return [];
     }
 
     /**

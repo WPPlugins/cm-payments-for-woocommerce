@@ -85,13 +85,13 @@ class CMPay_Payment_Processor {
         );
 
         // Truncate to 35 characters if needed
-        if ( strlen( $description ) > 35) {
+        if ( strlen( $description ) > 35 ) {
             $description = substr( $description, 0, 35 );
         }
 
         return array(
             'reference' => (string) $order->get_id(),
-            'amount' => (int) ( $order->get_total() * 100 ),
+            'amount' => (int) round( $order->get_total() * 100 ),
             'merchantOrderReference' => (string) $order->get_order_number(),
             'description' => $description,
             'expiresAt' => gmdate( 'Y-m-d\TH:i:s\Z', strtotime( '+1 day' ) ),
@@ -128,23 +128,24 @@ class CMPay_Payment_Processor {
      * @return array Return URLs
      */
     private function prepare_return_urls( $order ) {
+        // The order key proves the caller is the customer who placed the order.
+        $return_url = WC()->api_request_url( 'wc_gateway_cmpay_return' );
+        $build      = function ( $status ) use ( $order, $return_url ) {
+            return add_query_arg(
+                array(
+                    'reference' => $order->get_id(),
+                    'status'    => $status,
+                    'key'       => $order->get_order_key(),
+                ),
+                $return_url
+            );
+        };
+
         return array(
-            'success' => add_query_arg(
-                array( 'reference' => $order->get_id(), 'status' => 'success' ),
-                WC()->api_request_url( 'wc_gateway_cmpay_return' )
-            ),
-            'cancelled' => add_query_arg(
-                array( 'reference' => $order->get_id(), 'status' => 'cancelled' ),
-                WC()->api_request_url( 'wc_gateway_cmpay_return' )
-            ),
-            'expired' => add_query_arg(
-                array( 'reference' => $order->get_id(), 'status' => 'expired' ),
-                WC()->api_request_url( 'wc_gateway_cmpay_return' )
-            ),
-            'failed' => add_query_arg(
-                array( 'reference' => $order->get_id(), 'status' => 'failed' ),
-                WC()->api_request_url( 'wc_gateway_cmpay_return' )
-            ),
+            'success'   => $build( 'success' ),
+            'cancelled' => $build( 'cancelled' ),
+            'expired'   => $build( 'expired' ),
+            'failed'    => $build( 'failed' ),
         );
     }
     

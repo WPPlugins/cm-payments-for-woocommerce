@@ -3,7 +3,7 @@
  * Plugin Name:       CM Payments for WooCommerce
  * Plugin URI:        https://www.cm.com/payments/
  * Description:       Adds a CM payment gateway for WooCommerce checkouts (Classic & Blocks).
- * Version:           1.0.1
+ * Version:           1.0.2
  * Author:            CM.com
  * License:           GPL v2 or later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
@@ -18,7 +18,7 @@
 defined( 'ABSPATH' ) || exit; // Exit if accessed directly
 
 // Define plugin constants
-define( 'CMPAY_GATEWAY_VERSION', '1.0.1' );
+define( 'CMPAY_GATEWAY_VERSION', '1.0.2' );
 define( 'CMPAY_GATEWAY_PLUGIN_ID', 'cmpay_gateway' );
 define( 'CMPAY_GATEWAY_MAIN_FILE', __FILE__ );
 define( 'CMPAY_GATEWAY_PATH', plugin_dir_path( CMPAY_GATEWAY_MAIN_FILE ) );
@@ -165,28 +165,6 @@ function cmpay_gateway_enqueue_admin_assets($hook) {
         CMPAY_GATEWAY_VERSION
     );
     wp_enqueue_style('cmpay-gateway-admin-settings');
-    
-    // Enqueue admin script if it exists
-    $admin_js_path = CMPAY_GATEWAY_PATH . 'assets/js/admin.js';
-    if (file_exists($admin_js_path)) {
-        wp_register_script(
-            'cmpay-gateway-admin',
-            CMPAY_GATEWAY_URL . 'assets/js/admin.js',
-            array('jquery'),
-            CMPAY_GATEWAY_VERSION,
-            true
-        );
-        
-        // Pass any data to script if needed
-        $admin_data = array(
-            'ajaxUrl' => admin_url('admin-ajax.php'),
-            'nonce' => wp_create_nonce('cmpay_gateway_admin_nonce'),
-            // Add other data as needed
-        );
-        wp_localize_script('cmpay-gateway-admin', 'cmpay_gateway_admin_data', $admin_data);
-        
-        wp_enqueue_script('cmpay-gateway-admin');
-    }
     
     // Enqueue admin settings script
     wp_register_script(
