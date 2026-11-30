@@ -3,7 +3,7 @@
  * Plugin Name:       CM Payments for WooCommerce
  * Plugin URI:        https://www.cm.com/payments/
  * Description:       Adds a CM payment gateway for WooCommerce checkouts (Classic & Blocks).
- * Version:           1.0.2
+ * Version:           1.0.3
  * Author:            CM.com
  * License:           GPL v2 or later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
@@ -12,13 +12,13 @@
  * Requires at least: 5.6
  * Requires PHP:      7.2
  * WC requires at least: 5.0
- * WC tested up to:   8.8
+ * WC tested up to:   11.3
  * Requires Plugins: woocommerce
  */
 defined( 'ABSPATH' ) || exit; // Exit if accessed directly
 
 // Define plugin constants
-define( 'CMPAY_GATEWAY_VERSION', '1.0.2' );
+define( 'CMPAY_GATEWAY_VERSION', '1.0.3' );
 define( 'CMPAY_GATEWAY_PLUGIN_ID', 'cmpay_gateway' );
 define( 'CMPAY_GATEWAY_MAIN_FILE', __FILE__ );
 define( 'CMPAY_GATEWAY_PATH', plugin_dir_path( CMPAY_GATEWAY_MAIN_FILE ) );
@@ -180,57 +180,6 @@ function cmpay_gateway_enqueue_admin_assets($hook) {
 add_action('admin_enqueue_scripts', 'cmpay_gateway_enqueue_admin_assets');
 
 /**
- * Enqueue blocks integration script
- */
-function cmpay_gateway_enqueue_blocks_script() {
-    // Only enqueue on checkout page
-    if (!is_checkout()) {
-        return;
-    }
-    
-    // Check if WooCommerce Blocks is active
-    if (!class_exists('Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry')) {
-        return;
-    }
-    
-    $script_path = CMPAY_GATEWAY_URL . 'assets/js/blocks-integration.js';
-    $script_asset_path = CMPAY_GATEWAY_PATH . 'assets/js/blocks-integration.asset.php';
-    
-    $script_asset = file_exists($script_asset_path)
-        ? require($script_asset_path)
-        : array(
-            'dependencies' => array('wc-blocks-registry', 'wp-element', 'wp-components', 'wc-settings'),
-            'version' => CMPAY_GATEWAY_VERSION,
-        );
-    
-    wp_register_script(
-        'cmpay-gateway-blocks',
-        $script_path,
-        $script_asset['dependencies'],
-        $script_asset['version'],
-        true
-    );
-    
-    // Add defer attribute to script tag
-    add_filter('script_loader_tag', 'cmpay_add_defer_attribute', 10, 2);
-    
-    // Add payment gateway data for the JS script
-    $gateway_settings = get_option('woocommerce_' . CMPAY_GATEWAY_PLUGIN_ID . '_settings', array());
-    wp_localize_script(
-        'cmpay-gateway-blocks',
-        'cmpay_gateway_data',
-        array(
-            'title' => !empty($gateway_settings['title']) ? $gateway_settings['title'] : __('CM Payments', 'cm-payments-for-woocommerce'),
-            'description' => !empty($gateway_settings['description']) ? $gateway_settings['description'] : __('Pay via cmpay.', 'cm-payments-for-woocommerce'),
-            'supports' => array('products'),
-        )
-    );
-    
-    wp_enqueue_script('cmpay-gateway-blocks');
-}
-add_action('wp_enqueue_scripts', 'cmpay_gateway_enqueue_blocks_script');
-
-/**
  * Add settings link on plugin page.
  *
  * @param array $links Existing links.
@@ -319,12 +268,14 @@ function cmpay_gateway_get_wc_blocks_version() {
     return '0.0.0';
 }
 
-// Register the Blocks integration
+// Register the Blocks integration.
+// Must hook `woocommerce_blocks_loaded`: WooCommerce Blocks fires the registration action during
+// `init`, so a callback added on `init` from this plugin would be attached too late and never run.
 function cmpay_gateway_register_blocks_integration() {
     if (!class_exists('Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType')) {
         return;
     }
-    
+
     require_once CMPAY_GATEWAY_PATH . 'includes/class-wc-gateway-cmpay-blocks-integration.php';
     add_action(
         'woocommerce_blocks_payment_method_type_registration',
@@ -333,20 +284,5 @@ function cmpay_gateway_register_blocks_integration() {
         }
     );
 }
-add_action('init', 'cmpay_gateway_register_blocks_integration');
-
-/**
- * Adds defer attribute to specified scripts
- *
- * @param string $tag    The script tag.
- * @param string $handle The script handle.
- * @return string Modified script tag.
- */
-function cmpay_add_defer_attribute($tag, $handle) {
-    // Add defer to our blocks script
-    if ('cmpay-gateway-blocks' === $handle) {
-        return str_replace(' src', ' defer src', $tag);
-    }
-    return $tag;
-}
+add_action('woocommerce_blocks_loaded', 'cmpay_gateway_register_blocks_integration');
 ?>

@@ -4,9 +4,9 @@ Tags: woocommerce payments, cm payments, cm.com
 Requires at least: 5.6
 Requires PHP: 7.2
 WC requires at least: 5.0
-WC tested up to: 8.8
-Tested up to: 6.8
-Stable tag: 1.0.2
+WC tested up to: 11.3
+Tested up to: 7.1
+Stable tag: 1.0.3
 License: GPL v2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -54,6 +54,10 @@ Yes, this plugin requires WooCommerce to be installed and activated.
 You can enable test mode in the plugin settings to test transactions without processing real payments.
 
 == Changelog ==
+
+= 1.0.3 =
+* Fix: "No payment method provided" error on the WooCommerce Blocks checkout
+* Tested with WordPress 7.1 and WooCommerce 11.3
 
 = 1.0.2 =
 Bug fixes and enhancements
