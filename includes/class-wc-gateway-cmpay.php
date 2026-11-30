@@ -82,6 +82,7 @@ class WC_Gateway_CMPay extends WC_Payment_Gateway {
         // Add admin order actions
         add_filter('woocommerce_order_actions', array($this, 'add_order_actions'), 10, 2);
         add_action('woocommerce_order_action_cmpay_verify_payment', array($this, 'process_verify_payment_action'));
+        add_action('admin_notices', array($this, 'show_verify_result_notice'));
     }
     
     /**
@@ -283,10 +284,44 @@ class WC_Gateway_CMPay extends WC_Payment_Gateway {
         if ( $result ) {
             // The verify_payment method will have already updated the order status
             $order->add_order_note( __( 'Payment verified manually by admin.', 'cm-payments-for-woocommerce' ) );
-            wc_add_notice( __( 'Payment verified successfully.', 'cm-payments-for-woocommerce' ), 'success' );
+            $this->queue_verify_result_notice( __( 'Payment verified successfully.', 'cm-payments-for-woocommerce' ), 'success' );
         } else {
             $order->add_order_note( __( 'Manual payment verification failed.', 'cm-payments-for-woocommerce' ) );
-            wc_add_notice( __( 'Payment verification failed. The payment may not be completed or there may be a discrepancy.', 'cm-payments-for-woocommerce' ), 'error' );
+            $this->queue_verify_result_notice( __( 'Payment verification failed. The payment may not be completed or there may be a discrepancy.', 'cm-payments-for-woocommerce' ), 'error' );
         }
+    }
+
+    /**
+     * Remember the result of a manual verification for the next admin page load.
+     * (wc_add_notice() only renders on the storefront, so admins would see nothing.)
+     *
+     * @param string $message Notice text.
+     * @param string $type    'success' or 'error'.
+     */
+    private function queue_verify_result_notice( $message, $type ) {
+        set_transient(
+            'cmpay_verify_notice_' . get_current_user_id(),
+            array( 'message' => $message, 'type' => $type ),
+            MINUTE_IN_SECONDS
+        );
+    }
+
+    /**
+     * Display (once) the result of the last manual verification.
+     */
+    public function show_verify_result_notice() {
+        $key    = 'cmpay_verify_notice_' . get_current_user_id();
+        $notice = get_transient( $key );
+        if ( ! is_array( $notice ) || empty( $notice['message'] ) ) {
+            return;
+        }
+        delete_transient( $key );
+
+        $class = ( 'success' === $notice['type'] ) ? 'notice-success' : 'notice-error';
+        printf(
+            '<div class="notice %1$s is-dismissible"><p>%2$s</p></div>',
+            esc_attr( $class ),
+            esc_html( $notice['message'] )
+        );
     }
 } // End class WC_Gateway_CMPay

@@ -169,26 +169,29 @@ class CMPay_Verify_Payment {
      * @param array $payment_data Payment data from API
      */
     private function update_order_status( $order, $payment_data ) {
-        $this->logger->info( 'Updating order ' . $order->get_id() . ' status to completed', array( 'source' => 'cm-payments-for-woocommerce' ) );
-        
-        // Only update if the order is not already completed
-        if ( ! $order->has_status( 'completed' ) ) {
-            // Add payment ID as transaction ID
-            if ( isset( $payment_data['id'] ) ) {
-                $order->set_transaction_id( $payment_data['id'] );
-            }
-            
-            // Add note with payment details
-            // translators: %s: payment ID
-            $note = sprintf( 
-                /* translators: %s: payment ID */
-                __( 'Payment verified and completed via CMPay. Payment ID: %s', 'cm-payments-for-woocommerce' ),
-                isset( $payment_data['id'] ) ? $payment_data['id'] : 'unknown'
-            );
-            
-            $order->add_order_note( $note );
-            $order->payment_complete(); // This sets the order to processing status
-            $order->save();
+        // Idempotent: a replayed webhook, a second return visit or a repeated admin
+        // "Verify" click must not re-run completion or add duplicate notes.
+        if ( $order->is_paid() ) {
+            return;
         }
+
+        $this->logger->info( 'Updating order ' . $order->get_id() . ' status to completed', array( 'source' => 'cm-payments-for-woocommerce' ) );
+
+        // Add payment ID as transaction ID
+        if ( isset( $payment_data['id'] ) ) {
+            $order->set_transaction_id( $payment_data['id'] );
+        }
+        
+        // Add note with payment details
+        // translators: %s: payment ID
+        $note = sprintf( 
+            /* translators: %s: payment ID */
+            __( 'Payment verified and completed via CMPay. Payment ID: %s', 'cm-payments-for-woocommerce' ),
+            isset( $payment_data['id'] ) ? $payment_data['id'] : 'unknown'
+        );
+        
+        $order->add_order_note( $note );
+        $order->payment_complete(); // This sets the order to processing status
+        $order->save();
     }
 }

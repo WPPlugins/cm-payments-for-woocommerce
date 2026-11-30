@@ -6,7 +6,7 @@ Requires PHP: 7.2
 WC requires at least: 5.0
 WC tested up to: 11.3
 Tested up to: 7.1
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 License: GPL v2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -54,6 +54,10 @@ Yes, this plugin requires WooCommerce to be installed and activated.
 You can enable test mode in the plugin settings to test transactions without processing real payments.
 
 == Changelog ==
+
+= 1.0.4 =
+* Fix: completing an already-paid order (replayed webhook, repeated return or admin Verify) no longer adds duplicate notes
+* Fix: the admin "Verify CMPay Payment" result is now shown as an admin notice
 
 = 1.0.3 =
 * Fix: "No payment method provided" error on the WooCommerce Blocks checkout
